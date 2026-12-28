@@ -1,0 +1,19 @@
+# Signing keys — never commit a keystore or signature file
+*.jks
+*.keystore
+*.idsig
+
+# Build outputs and intermediates
+*.apk
+.gradle/
+app/build/
+manual-build/personal/
+manual-build/public/
+toolchain/
+
+# Local machine config
+local.properties
+
+# Local sync records
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Accessibility detection (v1.3.0): window-state changes only, and
+  canRetrieveWindowContent is FALSE by design — the service can learn
+  which package's window came forward, and nothing about its content.
+  flagRetrieveInteractiveWindows is likewise not requested.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/a11y_desc"
+    android:notificationTimeout="50" />

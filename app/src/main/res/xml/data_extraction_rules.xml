@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cassidy Lock is strictly local: app password hashes, the protected-app
+  list and settings must never leave the device via cloud backup or
+  device-to-device transfer. android:allowBackup="false" already disables
+  Auto Backup; these rules (Android 12+) close the transfer paths too, so a
+  reinstall can never resurrect stale or invalid state from a backup.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+    </device-transfer>
+</data-extraction-rules>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  v1.3.0 strings live in their own values file on purpose: the manual
+  build pipeline fresh-compiles this file and links it alongside AGP's
+  merged values flat (which also carries every library's default
+  values and must not be replaced). New resources only — nothing here
+  may duplicate a name from strings.xml.
+-->
+<resources>
+    <string name="a11y_desc">Cassidy Lock instant detection. Notices the moment a protected app comes to the front so the lock screen appears sooner. It cannot read screen content, text, or anything inside other apps.</string>
+    <string name="admin_desc">Cassidy Lock uninstall deterrent. Device admin is used only so the app cannot be casually uninstalled until the deterrent is turned off inside Cassidy Lock. No device policies are requested.</string>
+</resources>

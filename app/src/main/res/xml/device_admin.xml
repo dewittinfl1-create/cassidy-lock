@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Uninstall deterrent (v1.3.0; renamed in v1.3.1): device admin with NO uses-policies.
+  Admin presence alone is what blocks a casual uninstall (Android
+  refuses to uninstall an active device admin); Cassidy Lock requests
+  no device-management powers whatsoever — no wipe, no lock, no
+  password rules, no camera control.
+-->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+</device-admin>

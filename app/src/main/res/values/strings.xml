@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cassidy Lock</string>
+    <string name="edition_tagline">Your apps, behind your fingerprint.</string>
+</resources>

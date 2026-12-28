@@ -1,0 +1,18 @@
+pluginManagement {
+    repositories {
+        // The AGP plugin marker + AGP itself live on Google Maven. Maven Central is
+        // deliberately NOT listed here: its connection through this VM's egress proxy
+        // resets intermittently, and a hard network error on any one plugin repository
+        // poisons the whole plugin resolution. It stays below for regular dependencies.
+        google()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "CassidyLock"
+include ':app'

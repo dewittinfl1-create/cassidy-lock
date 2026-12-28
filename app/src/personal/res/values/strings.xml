@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Personal edition (Chris's): same "Cassidy Lock" name, personal tagline. -->
+    <string name="edition_tagline">Built by Cassidy, for Chris — your apps stay yours until the screen goes dark.</string>
+</resources>

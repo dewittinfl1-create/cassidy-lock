@@ -1,0 +1,244 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Usage stats: how the watcher knows which app is in the foreground. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <!-- "Appear on top": NOT used to draw the lock UI (the lock screen is a
+         real Activity). Holding this grant is the documented exemption that
+         lets the background watcher launch that Activity over a locked app. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Fingerprint / face unlock. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+    <!-- Keep the watcher running as a foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Restart protection after a reboot (only if the user had it on). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- NOTE: deliberately NO android.permission.INTERNET. This app is fully offline. -->
+
+    <!-- Android 11+ package visibility: without this, the app picker would only see a
+         filtered subset of installed apps. Cassidy Lock is sideloaded / GitHub-distributed
+         (not Play), so declaring QUERY_ALL_PACKAGES is acceptable and makes the picker
+         list every launchable app on the phone. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <!-- v1.3.0 parity additions (still NO INTERNET — fully offline):
+         CAMERA — intruder selfie, only at a failed unlock attempt.
+         ACCESS_WIFI_STATE + NEARBY_WIFI_DEVICES — read the connected
+         Wi-Fi name for profile place matching; neverForLocation: the
+         SSID is matched against the user's own list on-device, never
+         used to derive or store a location.
+         BLUETOOTH_CONNECT (API 31+) / BLUETOOTH (≤30) — read the names
+         of connected paired devices for profile place matching. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+
+    <application
+        android:name=".CassidyLockApp"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".GateActivity"
+            android:exported="false" />
+
+        <!-- Shows a crash report saved by CrashReporter (v1.1+). MainActivity
+             routes here instead of the main UI when a saved report exists. -->
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:label="Crash report" />
+
+        <activity
+            android:name=".AppListActivity"
+            android:exported="false"
+            android:label="Apps to protect" />
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="Cassidy Lock settings" />
+
+        <!-- The lock screen: a dedicated Activity hosting the system
+             BiometricPrompt (fingerprint / face) plus the app-password
+             fallback. singleInstance + noHistory + excluded from Recents;
+             Back goes Home, never into the locked app. -->
+        <activity
+            android:name=".LockActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:theme="@style/LockTheme" />
+
+        <service
+            android:name=".LockWatchService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="App-lock watcher: monitors the foreground app so user-chosen apps can be covered with a biometric lock screen until the screen turns off." />
+        </service>
+
+        <!-- Restart the watcher after a reboot, and after an in-place app
+             update (v1.2.2): an update kills the watcher process, and
+             without MY_PACKAGE_REPLACED nothing brought it back — the main
+             screen showed "watcher is not confirmed running" until the
+             user toggled protection by hand. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ===== v1.3.0 parity components ===== -->
+
+        <!-- The instant lock shield: an opaque cover raised the moment a
+             locked app comes forward, replaced by LockActivity a beat
+             later. No auth UI of its own; Back goes Home. -->
+        <activity
+            android:name=".ShieldActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:theme="@style/LockTheme" />
+
+        <activity
+            android:name=".SecurityActivity"
+            android:exported="false"
+            android:label="Security" />
+
+        <activity
+            android:name=".SelfiesActivity"
+            android:exported="false"
+            android:label="Intruder selfies" />
+
+        <activity
+            android:name=".HistoryActivity"
+            android:exported="false"
+            android:label="Unlock history" />
+
+        <activity
+            android:name=".ProfilesActivity"
+            android:exported="false"
+            android:label="Lock profiles" />
+
+        <activity
+            android:name=".ProfileEditActivity"
+            android:exported="false"
+            android:label="Edit profile" />
+
+        <activity
+            android:name=".NewAppsActivity"
+            android:exported="false"
+            android:label="New apps" />
+
+        <!-- Recovery-code entry: reachable from the gate when the owner
+             is locked out — deliberately NOT behind the gate itself. -->
+        <activity
+            android:name=".RecoveryActivity"
+            android:exported="false"
+            android:label="Recovery code" />
+
+        <!-- Hold-and-return for locked apps' notifications. The user
+             grants notification access once in Android settings; without
+             the grant this service simply never binds. -->
+        <service
+            android:name=".NotificationGuardService"
+            android:exported="false"
+            android:label="Cassidy Lock notification guard"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Uninstall deterrent: device admin with an EMPTY policy set
+             (res/xml/device_admin.xml declares no uses-policies) — admin
+             presence alone deters casual uninstall. -->
+        <receiver
+            android:name=".AdminReceiver"
+            android:description="@string/admin_desc"
+            android:exported="false"
+            android:label="Cassidy Lock uninstall deterrent"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Lock-newly-installed-apps prompt. -->
+        <receiver
+            android:name=".NewAppReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
+
+        <!-- "Lock all now" Quick Settings tile. -->
+        <service
+            android:name=".LockTileService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="Lock all now"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Optional instant detection: window-state events only,
+             canRetrieveWindowContent=false in its config — it cannot
+             read screen content. Inert unless the user enables both the
+             in-app option and the service in Accessibility settings. -->
+        <service
+            android:name=".DetectAccessibilityService"
+            android:exported="false"
+            android:label="Cassidy Lock instant detection"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_config" />
+        </service>
+
+    </application>
+</manifest>
