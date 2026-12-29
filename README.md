@@ -6,9 +6,10 @@ fingerprint, your face, or the app password you create — and they lock again
 when the screen turns off.
 
 Built by [DeWitt Digital & Creative Services](https://github.com/dewittinfl1-create).
-This repository is the public edition (package `com.dewitt.cassidylock.public`,
-shown on the phone as **App Locker**), built from the same single codebase as
-the personal edition.
+One codebase, two editions: the public edition (package
+`com.dewitt.cassidylock.public`, shown on the phone as **App Locker**) and the
+personal edition (package `com.dewitt.cassidylock`, shown as **Cassidy Lock**).
+The v1.3.7 release ships the personal-edition build.
 
 ## Features
 
@@ -37,7 +38,10 @@ the personal edition.
 - **Notification hold-and-return** — *off by default, and best-effort* (see
   Honest limits). While an app is locked, its notifications can be held out of
   the shade and returned when you unlock. Calls, alarms, and ongoing/system
-  notifications are never held.
+  notifications are never held. An optional **wordless placeholder** can mark
+  a held notification in the shade — the app's name and the held count only,
+  never any content. Returned notifications are never re-held or re-alerted,
+  and opening the app clears its returned copies from the shade.
 - **Encrypted backup & restore** — export your configuration to a file
   encrypted with AES-256-GCM under a backup password you choose; restore it on
   a new phone. Passwords, the recovery code, selfies, and history are never
@@ -82,11 +86,11 @@ The app password and recovery code are stored only as salted PBKDF2 hashes.
 
 ## Install
 
-1. Download `app-public-release-v1.3.3.apk` from the
-   [v1.3.3 release](../../releases/tag/v1.3.3).
+1. Download `cassidy-lock-v1.3.7.apk` from the
+   [v1.3.7 release](../../releases/tag/v1.3.7).
 2. Open it on your phone and allow the install (you may need to allow
    installs from your browser/files app for this one install).
-3. Open **App Locker**, create your app password, and grant the permissions
+3. Open **Cassidy Lock**, create your app password, and grant the permissions
    it walks you through (usage access and display-over-other-apps are how any
    Android app locker sees and covers other apps; camera, nearby devices, and
    notification access are only requested when you switch those specific
@@ -96,7 +100,7 @@ Requires Android 8.0 (API 26) or newer.
 
 ## A note on signing (please read before installing)
 
-**v1.3.3 is signed with a prototype key.** It is fully functional, but when
+**v1.3.7 is signed with a prototype key.** It is fully functional, but when
 the production signing key ships, Android will not accept the production
 build as an update to this one — switching will require a **one-time
 uninstall and reinstall**. Your settings are *not* lost in that switch if you
@@ -107,7 +111,7 @@ repository and never will be.
 ## Building
 
 One codebase, two editions (`personal` / `public` product flavors — the
-public flavor is what ships here).
+v1.3.7 release ships the personal flavor).
 
 - **Gradle:** `./gradlew :app:assemblePublicRelease` with your own keystore:
   set `KEYSTORE_FILE`, `KEYSTORE_STORE_PASSWORD`, `KEYSTORE_KEY_PASSWORD`,
@@ -122,5 +126,5 @@ public flavor is what ships here).
 
 ## Version
 
-**v1.3.3** — package `com.dewitt.cassidylock.public`, versionCode 9,
+**v1.3.7** — package `com.dewitt.cassidylock`, versionCode 13,
 minSdk 26, targetSdk 35.

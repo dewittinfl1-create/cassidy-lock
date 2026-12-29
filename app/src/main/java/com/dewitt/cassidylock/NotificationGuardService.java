@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
@@ -89,10 +90,11 @@ import java.util.concurrent.ConcurrentHashMap;
  *  - A failed re-post RETAINS the held record (release removes a
  *    record only after its re-post succeeds).
  *  - Returned copies keep their original-package association (they
- *    are posted with tag = original package): when that package
- *    relocks, the sweep re-holds the returned copy instead of leaving
- *    it visible — without a loop, because our own posts are recognized
- *    by their returned-record, never re-intercepted as new posts.
+ *    are posted with tag = original package). v1.3.2 re-held a
+ *    returned copy when its package relocked; v1.3.7 REVERSES that —
+ *    see the v1.3.7 note below. Our own posts are still never
+ *    intercepted as new posts (skipped by package in
+ *    onNotificationPosted).
  *  - A returned copy is never LESS private than the original: the
  *    original's lock-screen visibility is captured at hold time and
  *    restored at re-post (pre-v1.3.2 records default to PRIVATE).
@@ -103,6 +105,56 @@ import java.util.concurrent.ConcurrentHashMap;
  *    feature is switched off or notification access is revoked
  *    (revocation unbinds this listener, which stops interception by
  *    construction; the management path needs no listener).
+ *
+ * v1.3.6 — the private placeholder (Tier 1 of the §14 audit; Chris,
+ * Dec 29, 2026: "is it possible that I can see I have a notification
+ * from her but it's still private because it shows absolutely
+ * nothing"). Hold-and-return above is unchanged; this layer only
+ * makes a held notification's EXISTENCE visible in the shade. While
+ * an app has anything held, Cassidy Lock posts ONE placeholder for
+ * it on a silent channel: the app's label (from PackageManager) and
+ * the held count — never a sender, title, text, excerpt, or any
+ * other byte of an original notification; the placeholder code below
+ * reads nothing from a Held record but its package name. The
+ * placeholder is updated as the count changes and cancelled when the
+ * app unlocks (its held copies return) or its held set empties;
+ * tapping it routes to the per-app gate (LockActivity). It is gated
+ * on the parent toggle, the "Show a private placeholder" sub-toggle
+ * (Prefs.showNotificationPlaceholder, default ON — Chris's explicit
+ * ask), and the notification-access grant; with any of those off,
+ * behaviour is exactly v1.3.5's total silence.
+ *
+ * v1.3.7 — the bounce-loop fix (Chris's field report, Dec 29, 2026,
+ * 09:03 ET). His sequence: a notification is held for a locked app →
+ * placeholder + tone fire correctly (he had set the placeholder
+ * channel to Alert with a sound) → he unlocks, opens the app, reads
+ * the notification in the app, closes it → the phone notifies him
+ * AGAIN with the tone, and a notification sits in the shade as if
+ * unread; swiping the shade clear was his workaround. The loop was
+ * the v1.3.2 re-hold: on relock, the sweep found our returned copy
+ * in the shade and re-held it — re-posting the placeholder (now
+ * audible on his channel setting) and presenting an already-read
+ * item as new. And nothing ever retired the returned copy after he
+ * had read the original in the app. Two rules now govern returned
+ * copies:
+ *  - A returned item is NEVER re-held, never re-posts a placeholder,
+ *    and never re-alerts. The persisted RETURNED set (the returned
+ *    key/id set) is the mark: every sweep path skips our own posts
+ *    outright, and the re-hold method is gone — the skip is
+ *    structural, not a check one path could forget. (This reverses
+ *    the v1.3.2 C02 re-hold deliberately: a delivered copy that
+ *    stays visible across a relock is the accepted cost; a copy
+ *    that bounces back as a fresh alert is the defect Chris hit.)
+ *  - When the protected app is actually opened under a live unlock
+ *    session, its returned shade copies are cancelled
+ *    ({@link #cancelReturnedCopies}): he is reading the originals in
+ *    the app, so our re-posts are redundant from that moment. The
+ *    watcher calls it when the foreground app is positively
+ *    identified as unlocked, and the session listener calls it for
+ *    copies returned by EARLIER releases the moment a new session
+ *    begins. Returned copies for apps he never opens stay in the
+ *    shade until he dismisses them — the nothing-lost property is
+ *    preserved.
  */
 public class NotificationGuardService extends NotificationListenerService {
 
@@ -143,16 +195,43 @@ public class NotificationGuardService extends NotificationListenerService {
     private static final Map<String, Held> HELD = new ConcurrentHashMap<>();
     /** Returned copies currently sitting in the shade, keyed by
      *  "originalPackage|notificationId" → the original notification's
-     *  key. This is the original-package association that lets a
-     *  relock manage a returned copy (C02). */
+     *  key. This is the original-package association (C02) — and,
+     *  since v1.3.7, the permanent never-re-hold mark: presence in
+     *  this PERSISTED set is what identifies a shade item as an
+     *  already-delivered copy (sweeps skip our own posts outright),
+     *  and it is what cancelReturnedCopies retires when the app is
+     *  opened under a session. */
     private static final Map<String, String> RETURNED = new ConcurrentHashMap<>();
     /** Keys we cancelled ourselves — their onNotificationRemoved is the
      *  hold landing, not the user/app dismissing them. */
     private static final Set<String> SELF_CANCELLING = ConcurrentHashMap.newKeySet();
 
+    // ---- v1.3.6: private placeholders (see the class doc) ----
+
+    private static final String PLACEHOLDER_CHANNEL_ID = "held_placeholders";
+    private static final String KEY_PLACEHOLDER_PKGS = "placeholder_pkgs";
+    private static final String PLACEHOLDER_GROUP = "cassidy_lock_held_placeholders";
+    /** One placeholder per package: posted with tag = package name and
+     *  this fixed id, so an update or cancel always finds the same one. */
+    private static final int PLACEHOLDER_ID = 0xC1A0;
+
+    /** Packages with a placeholder currently posted. Persisted in the
+     *  held store (KEY_PLACEHOLDER_PKGS) so a process death can still
+     *  reconcile — cancel or refresh — placeholders it left up. */
+    private static final Set<String> PLACEHOLDER_PKGS = ConcurrentHashMap.newKeySet();
+    private static boolean placeholderPkgsLoaded = false;
+
     private final Session.Listener sessionListener = new Session.Listener() {
         @Override
         public void onUnlock(String pkg) {
+            // v1.3.7: a session beginning for this package retires any
+            // returned copies from EARLIER returns still sitting in
+            // the shade (e.g. posted by the owner's "Return all" in
+            // Security) — he is about to read the originals in the
+            // app itself. The copies THIS unlock is about to return
+            // are posted by releasePackage below and retired by the
+            // watcher's foreground path as the app comes forward.
+            cancelReturnedCopies(NotificationGuardService.this, pkg);
             releasePackage(pkg);
         }
 
@@ -173,9 +252,14 @@ public class NotificationGuardService extends NotificationListenerService {
     public void onListenerConnected() {
         super.onListenerConnected();
         createChannel();
+        createPlaceholderChannel();
         Session.addListener(sessionListener);
         restorePersisted();
         sweep();
+        // v1.3.6: reconcile placeholders left by a previous process
+        // (or raised while this listener was unbound) with the held
+        // state as it now stands.
+        syncAllPlaceholders(this);
     }
 
     @Override
@@ -218,9 +302,11 @@ public class NotificationGuardService extends NotificationListenerService {
             return; // our own hold-cancel — the held copy stays
         }
         // One of OUR returned copies was removed (dismissed by the
-        // user, or cancelled by us during a re-hold): forget its
-        // returned-record. Its key is a system key for our package, so
-        // it can never collide with the HELD map's original keys.
+        // user, or cancelled by cancelReturnedCopies when its app was
+        // opened — v1.3.7; that path removes the record itself first,
+        // so this is then a no-op): forget its returned-record. Its
+        // key is a system key for our package, so it can never
+        // collide with the HELD map's original keys.
         if (sbn.getPackageName() != null && sbn.getPackageName().equals(getPackageName())
                 && sbn.getTag() != null) {
             if (RETURNED.remove(returnedKey(sbn.getTag(), sbn.getId())) != null) {
@@ -233,6 +319,9 @@ public class NotificationGuardService extends NotificationListenerService {
         // resurrect later.
         if (HELD.remove(sbn.getKey()) != null) {
             persist();
+            // v1.3.6: the held count for this package just dropped —
+            // update (or, at zero, cancel) its placeholder.
+            syncPlaceholder(this, sbn.getPackageName());
         }
     }
 
@@ -272,6 +361,9 @@ public class NotificationGuardService extends NotificationListenerService {
             cancelNotification(sbn.getKey());
         } catch (Exception ignored) {
         }
+        // v1.3.6: something is now held for this package — raise or
+        // refresh its private placeholder.
+        syncPlaceholder(this, sbn.getPackageName());
     }
 
     private boolean shouldHold(String pkg) {
@@ -280,9 +372,17 @@ public class NotificationGuardService extends NotificationListenerService {
     }
 
     /** Hold anything currently in the shade that belongs to a locked,
-     *  protected app (used at connect and at every lock-all). Also
-     *  re-holds OUR returned copies whose original package has relocked
-     *  (v1.3.2, C02). */
+     *  protected app (used at connect and at every lock-all — which is
+     *  also every relock, since screen-off / lock-all-now / protection
+     *  changes all funnel through Session.lock() → onLockAll).
+     *  v1.3.7: OUR OWN posts found in the shade — returned copies and
+     *  placeholders — are skipped outright. A returned copy is never
+     *  re-held (the v1.3.2 re-hold was the bounce loop of Chris's
+     *  Dec 29 report: relock → re-hold → placeholder re-post → tone
+     *  again for an already-read item); it stays where it is until
+     *  the app is opened under a session (cancelReturnedCopies) or
+     *  the owner dismisses it. Placeholders are managed solely by
+     *  the placeholder sync. */
     private void sweep() {
         if (!Prefs.hideNotifications(this)) return;
         try {
@@ -291,49 +391,11 @@ public class NotificationGuardService extends NotificationListenerService {
             for (StatusBarNotification sbn : active) {
                 String pkg = sbn.getPackageName();
                 if (pkg == null) continue;
-                if (pkg.equals(getPackageName())) {
-                    reholdReturned(sbn);
-                    continue;
-                }
+                if (pkg.equals(getPackageName())) continue; // v1.3.7: never re-hold our own
                 if (HELD.containsKey(sbn.getKey())) continue;
                 if (isNeverHeld(sbn)) continue;
                 if (shouldHold(pkg)) hold(sbn);
             }
-        } catch (Exception ignored) {
-        }
-    }
-
-    /** A returned copy (posted by us, tagged with its original
-     *  package) whose app has relocked: hold it again under its
-     *  ORIGINAL key, so the unlock-release cycle keeps working and
-     *  the copy does not defeat the relock. Persist-before-cancel and
-     *  the canReturn gate apply exactly as for a fresh hold. */
-    private void reholdReturned(StatusBarNotification sbn) {
-        String tag = sbn.getTag();
-        if (tag == null) return;
-        String origKey = RETURNED.get(returnedKey(tag, sbn.getId()));
-        if (origKey == null) return; // not one of our returned copies
-        if (!shouldHold(tag)) return; // its app is not locked right now
-        if (!canReturn()) return;
-        Notification n = sbn.getNotification();
-        if (n == null) return;
-        Bundle extras = n.extras;
-        String title = extras != null ? String.valueOf(extras.getCharSequence(
-                Notification.EXTRA_TITLE, "")) : "";
-        String text = extras != null ? String.valueOf(extras.getCharSequence(
-                Notification.EXTRA_TEXT, "")) : "";
-        if (title.trim().isEmpty() && text.trim().isEmpty()) return;
-        HELD.put(origKey, new Held(origKey, tag, n, title, text,
-                sbn.getPostTime(), n.visibility));
-        if (!persist()) {
-            HELD.remove(origKey);
-            return;
-        }
-        RETURNED.remove(returnedKey(tag, sbn.getId()));
-        persist();
-        SELF_CANCELLING.add(sbn.getKey());
-        try {
-            cancelNotification(sbn.getKey());
         } catch (Exception ignored) {
         }
     }
@@ -356,6 +418,64 @@ public class NotificationGuardService extends NotificationListenerService {
             }
         }
         if (changed) persist();
+        // v1.3.6: whatever is still held for this package (zero, after
+        // a full release) is what its placeholder must now say.
+        syncPlaceholder(this, pkg);
+    }
+
+    /**
+     * v1.3.7: retire one package's RETURNED shade copies — the app has
+     * been opened under a live unlock session, so the owner is reading
+     * the originals in the app and our re-posts are redundant. Called
+     * by the watcher when the foreground app is positively identified
+     * as unlocked (250 ms poll — this is a cheap no-op when the
+     * package has no returned records), and by the session listener
+     * when a session begins (for copies returned by earlier releases).
+     * Copies for packages that are never opened are NOT touched here:
+     * they stay in the shade until dismissed (nothing-lost).
+     *
+     * A returned copy was posted by us with tag = the original
+     * package and id = the original key's hash, and its RETURNED
+     * record key is "originalPackage|id". Cancelling removes the
+     * record first, then the shade copy; the listener's
+     * onNotificationRemoved for our own cancel finds the record
+     * already gone and does nothing. The placeholder id is skipped
+     * defensively — a placeholder is not a returned copy, whatever a
+     * hash collision might claim.
+     */
+    public static void cancelReturnedCopies(Context ctx, String pkg) {
+        if (pkg == null) return;
+        loadPersistedReturned(ctx);
+        List<String> keys = new ArrayList<>();
+        for (String k : RETURNED.keySet()) {
+            int sep = k.lastIndexOf('|');
+            if (sep > 0 && k.substring(0, sep).equals(pkg)) {
+                keys.add(k);
+            }
+        }
+        if (keys.isEmpty()) return;
+        NotificationManager nm =
+                (NotificationManager) ctx.getSystemService(NOTIFICATION_SERVICE);
+        boolean changed = false;
+        for (String k : keys) {
+            int id;
+            try {
+                id = Integer.parseInt(k.substring(k.lastIndexOf('|') + 1));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (id == PLACEHOLDER_ID) continue;
+            if (RETURNED.remove(k) != null) {
+                changed = true;
+                if (nm != null) {
+                    try {
+                        nm.cancel(pkg, id);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        if (changed) persistState(ctx);
     }
 
     /** Post one held notification back, under our identity with the
@@ -563,6 +683,138 @@ public class NotificationGuardService extends NotificationListenerService {
             }
         }
         persist();
+        // v1.3.6: placeholders follow the restored held state.
+        syncAllPlaceholders(this);
+    }
+
+    // ---- v1.3.6: private placeholders ----
+    // Everything in this section reads from a Held record ONLY its
+    // package name (to count per package), and from PackageManager the
+    // app's label. Held titles and texts are never touched here — that
+    // restraint is the entire feature (see the class doc).
+
+    private void createPlaceholderChannel() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) createPlaceholderChannel(this, nm);
+    }
+
+    /** A dedicated LOW-importance channel: placeholders never make a
+     *  sound or vibrate — they are there to be seen, not heard. */
+    private static void createPlaceholderChannel(Context ctx, NotificationManager nm) {
+        NotificationChannel channel = new NotificationChannel(
+                PLACEHOLDER_CHANNEL_ID, "Held notification placeholders",
+                NotificationManager.IMPORTANCE_LOW);
+        channel.setDescription("One private marker per locked app that has "
+                + "notifications held — the app's name and the held count "
+                + "only, never any content.");
+        channel.setShowBadge(false);
+        nm.createNotificationChannel(channel);
+    }
+
+    /** Notification access, read exactly the way SecurityActivity reads
+     *  it: our package present in the system's enabled-listeners list.
+     *  The app can only ever READ this — the grant itself is the
+     *  owner's one-time choice on the system screen (§14). */
+    private static boolean notificationAccessGranted(Context ctx) {
+        String flat = Settings.Secure.getString(ctx.getContentResolver(),
+                "enabled_notification_listeners");
+        return flat != null && flat.contains(ctx.getPackageName());
+    }
+
+    /** Placeholders exist only while the whole feature is live: the
+     *  parent toggle AND the placeholder sub-toggle AND the grant. Any
+     *  one off and the shade keeps v1.3.5's total silence. */
+    private static boolean placeholdersActive(Context ctx) {
+        return Prefs.hideNotifications(ctx)
+                && Prefs.showNotificationPlaceholder(ctx)
+                && notificationAccessGranted(ctx);
+    }
+
+    private static int heldCountFor(Context ctx, String pkg) {
+        int n = 0;
+        for (Held h : heldView(ctx)) {
+            if (h.pkg.equals(pkg)) n++;
+        }
+        return n;
+    }
+
+    private static void loadPlaceholderPkgs(Context ctx) {
+        if (placeholderPkgsLoaded) return;
+        placeholderPkgsLoaded = true;
+        Set<String> rows = store(ctx).getStringSet(KEY_PLACEHOLDER_PKGS, null);
+        if (rows != null) PLACEHOLDER_PKGS.addAll(rows);
+    }
+
+    private static void persistPlaceholderPkgs(Context ctx) {
+        store(ctx).edit()
+                .putStringSet(KEY_PLACEHOLDER_PKGS, new HashSet<>(PLACEHOLDER_PKGS))
+                .apply();
+    }
+
+    /**
+     * Bring one package's placeholder in line with its held count:
+     * post or update it while the app has held notifications and the
+     * feature is live; cancel it otherwise (app unlocked and emptied,
+     * held copies returned, deleted or expired, or a toggle went off).
+     * The posted content is the app's label and the held count —
+     * nothing else exists in this notification.
+     */
+    public static void syncPlaceholder(Context ctx, String pkg) {
+        if (pkg == null) return;
+        loadPlaceholderPkgs(ctx);
+        NotificationManager nm =
+                (NotificationManager) ctx.getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        int count = heldCountFor(ctx, pkg);
+        if (count <= 0 || !placeholdersActive(ctx)) {
+            if (PLACEHOLDER_PKGS.remove(pkg)) persistPlaceholderPkgs(ctx);
+            nm.cancel(pkg, PLACEHOLDER_ID);
+            return;
+        }
+        createPlaceholderChannel(ctx, nm);
+        String label = pkg;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            label = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+        } catch (Exception ignored) {
+        }
+        // Tap → the existing per-app gate, on the watcher's own launch
+        // route (LockActivity + EXTRA_PACKAGE, §14 Tier 1).
+        Intent gate = new Intent(ctx, LockActivity.class);
+        gate.putExtra(LockActivity.EXTRA_PACKAGE, pkg);
+        gate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent tap = PendingIntent.getActivity(ctx, pkg.hashCode(), gate,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        NotificationCompat.Builder b =
+                new NotificationCompat.Builder(ctx, PLACEHOLDER_CHANNEL_ID)
+                        .setContentTitle(label)
+                        .setContentText(count + " held — content hidden while locked")
+                        .setNumber(count)
+                        .setGroup(PLACEHOLDER_GROUP)
+                        .setContentIntent(tap)
+                        .setAutoCancel(false)
+                        .setOnlyAlertOnce(true)
+                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        IconCompat icon = appIcon(ctx, pkg);
+        if (icon != null) {
+            b.setSmallIcon(icon);
+        } else {
+            b.setSmallIcon(android.R.drawable.ic_lock_idle_lock);
+        }
+        nm.notify(pkg, PLACEHOLDER_ID, b.build());
+        if (PLACEHOLDER_PKGS.add(pkg)) persistPlaceholderPkgs(ctx);
+    }
+
+    /** Reconcile every placeholder with the current held state — the
+     *  packages one is remembered for, plus every package that
+     *  currently has anything held. Used on listener connect, after
+     *  the owner's bulk return/delete, and when a Settings toggle
+     *  flips. */
+    public static void syncAllPlaceholders(Context ctx) {
+        loadPlaceholderPkgs(ctx);
+        Set<String> pkgs = new HashSet<>(PLACEHOLDER_PKGS);
+        for (Held h : heldView(ctx)) pkgs.add(h.pkg);
+        for (String pkg : pkgs) syncPlaceholder(ctx, pkg);
     }
 
     // ---- owner management path (C02): inspect / return / delete ----
@@ -622,6 +874,10 @@ public class NotificationGuardService extends NotificationListenerService {
             }
         }
         persistState(ctx);
+        // v1.3.6: held counts just changed wholesale — reconcile every
+        // placeholder (a package whose return failed keeps its count,
+        // and its placeholder).
+        syncAllPlaceholders(ctx);
         return allReturned;
     }
 
@@ -633,6 +889,8 @@ public class NotificationGuardService extends NotificationListenerService {
         HELD.clear();
         RETURNED.clear();
         persistState(ctx);
+        // v1.3.6: nothing is held any more — every placeholder goes.
+        syncAllPlaceholders(ctx);
     }
 
     private void createChannel() {

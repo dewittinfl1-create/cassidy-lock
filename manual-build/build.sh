@@ -1,5 +1,5 @@
 #!/bin/bash
-# Daemon-free build of Cassidy Lock v1.3.3 (public name: "App Locker").
+# Daemon-free build of Cassidy Lock v1.3.7 (public name: "App Locker").
 #
 # Signing: the keystore is NOT in this repository. Set KEYSTORE_FILE
 # (path to your keystore), KS_PASS (keystore password), KEY_PASS (key
@@ -8,15 +8,26 @@
 # gradle-home/ + m2repo/ (defaults to <repo>/toolchain, which is
 # git-ignored and not shipped).
 #
-# Daemon-free rebuild of Cassidy Lock v1.3.3 — the Dot Round 10
-# installation-gate fix release (epoch-hardened policy invalidation,
-# transactional recovery/restore, notification retention integrity,
-# shield failure containment, the biometric-fallback relabel, and the
-# API-26 readNBytes fix; on top of the v1.3.1 Round 8 build).
+# Daemon-free rebuild of Cassidy Lock v1.3.7 — the bounce-loop fix
+# (Chris's field report, Dec 29, 2026, 09:03 ET: after unlocking and
+# reading a notification inside the app, the relock re-held our
+# returned copy and the placeholder + tone fired AGAIN for the
+# already-read item). Two changes, both in NotificationGuardService
+# + one call in LockWatchService: (1) a returned item is NEVER
+# re-held — the v1.3.2 re-hold path is deleted and every sweep skips
+# our own posts outright, the persisted RETURNED set being the mark;
+# (2) when a protected app is opened under a live unlock session,
+# its returned shade copies are cancelled (cancelReturnedCopies) —
+# he is reading the originals in the app. Everything else is
+# v1.3.6 byte-stable: hold/return for first-time notifications,
+# placeholder behaviour for genuinely new holds, retention 50/7
+# days, exemptions, Security → Notifications. No manifest change
+# beyond the version, no new permissions; on top of the v1.3.6
+# build.
 # Same single-process AGP-steps method as v1.1/v1.2.x/v1.3.0 (see
 # build-v122.sh header for why Gradle can't run here). Differences from
 # the v1.3.0 script:
-#  - versionCode 9 / versionName 1.3.3
+#  - versionCode 13 / versionName 1.3.7
 #  - the injected AdminReceiver label says "uninstall deterrent"
 #    (Dot Round 7 rename); no other manifest changes — the permission
 #    set is identical to v1.3.0.
@@ -33,20 +44,20 @@
 set -euo pipefail
 FLAVOR=$1            # personal | public
 P=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-TOOLCHAIN=${TOOLCHAIN:-$P/toolchain}
+TOOLCHAIN=${TOOLCHAIN:-$TOOLCHAIN}
 BT=$TOOLCHAIN/sdk/build-tools/35.0.0
 AJ=$TOOLCHAIN/sdk/platforms/android-35/android.jar
 JDK=$TOOLCHAIN/jdk/bin
 export PATH="$JDK:$PATH"
 IM=$P/app/build/intermediates
-if [ "$FLAVOR" = personal ]; then VAR=personalRelease; APPID=com.dewitt.cassidylock; PE=true; V1APK=$P/cassidy-lock-v1.apk; OUT=$P/cassidy-lock-v1.3.3.apk;
-else VAR=publicRelease; APPID=com.dewitt.cassidylock.public; PE=false; V1APK=$P/app/build/outputs/apk/public/release/app-public-release.apk; OUT=$P/app/build/outputs/apk/public/release/app-public-release-v1.3.3.apk; fi
+if [ "$FLAVOR" = personal ]; then VAR=personalRelease; APPID=com.dewitt.cassidylock; PE=true; V1APK=$P/cassidy-lock-v1.apk; OUT=$P/cassidy-lock-v1.3.7.apk;
+else VAR=publicRelease; APPID=com.dewitt.cassidylock.public; PE=false; V1APK=$P/app/build/outputs/apk/public/release/app-public-release.apk; OUT=$P/app/build/outputs/apk/public/release/app-public-release-v1.3.7.apk; fi
 W=$P/manual-build/$FLAVOR; rm -rf $W; mkdir -p $W/gen $W/classes $W/flats
 
 echo "== [$FLAVOR] manifest edit"
 MM=$(find $IM/merged_manifest/$VAR -name AndroidManifest.xml)
-sed -e 's/android:versionCode="1"/android:versionCode="9"/' \
-    -e 's/android:versionName="1.0"/android:versionName="1.3.3"/' \
+sed -e 's/android:versionCode="1"/android:versionCode="13"/' \
+    -e 's/android:versionName="1.0"/android:versionName="1.3.7"/' \
     "$MM" > $W/AndroidManifest.xml
 python3 - "$W/AndroidManifest.xml" <<'PYEOF'
 import sys
@@ -244,8 +255,8 @@ public final class BuildConfig {
   public static final String APPLICATION_ID = "$APPID";
   public static final String BUILD_TYPE = "release";
   public static final String FLAVOR = "$FLAVOR";
-  public static final int VERSION_CODE = 9;
-  public static final String VERSION_NAME = "1.3.3";
+  public static final int VERSION_CODE = 13;
+  public static final String VERSION_NAME = "1.3.7";
   public static final String EDITION_NAME = "$FLAVOR";
   public static final boolean PERSONAL_EDITION = $PE;
 }

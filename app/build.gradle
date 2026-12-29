@@ -10,8 +10,8 @@ android {
         applicationId "com.dewitt.cassidylock"
         minSdk 26
         targetSdk 35
-        versionCode 9
-        versionName "1.3.3"
+        versionCode 13
+        versionName "1.3.7"
     }
 
     // ONE project, ONE codebase, two editions (Chris's structure ruling):

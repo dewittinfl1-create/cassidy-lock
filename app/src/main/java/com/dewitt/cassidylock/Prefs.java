@@ -40,6 +40,7 @@ public final class Prefs {
     private static final String KEY_SHIELD = "shield_enabled";
     private static final String KEY_RECENTS_COVER = "recents_cover";
     private static final String KEY_HIDE_NOTIFICATIONS = "hide_notifications";
+    private static final String KEY_SHOW_PLACEHOLDER = "show_notification_placeholder";
     private static final String KEY_A11Y_DETECTION = "a11y_detection";
     private static final String KEY_INACTIVITY_MINUTES = "inactivity_minutes";
     private static final String KEY_LOCK_NEW_APPS = "lock_new_apps";
@@ -465,6 +466,22 @@ public final class Prefs {
 
     public static void setHideNotifications(Context ctx, boolean value) {
         prefs(ctx).edit().putBoolean(KEY_HIDE_NOTIFICATIONS, value).apply();
+    }
+
+    /** v1.3.6: while notifications are being held for a locked app, also
+     *  post a content-free placeholder for it in the shade — the app's
+     *  label and the held count, never any of its words — so the owner
+     *  can SEE that something is waiting while it stays private (Chris,
+     *  Dec 29, 2026: "I can see I have a notification from her but it's
+     *  still private because it shows absolutely nothing"). Default ON:
+     *  it is his explicit ask. Inert unless hideNotifications is on and
+     *  notification access is granted; see NotificationGuardService. */
+    public static boolean showNotificationPlaceholder(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_SHOW_PLACEHOLDER, true);
+    }
+
+    public static void setShowNotificationPlaceholder(Context ctx, boolean value) {
+        prefs(ctx).edit().putBoolean(KEY_SHOW_PLACEHOLDER, value).apply();
     }
 
     /** Accessibility-service detection accelerator (the service must also

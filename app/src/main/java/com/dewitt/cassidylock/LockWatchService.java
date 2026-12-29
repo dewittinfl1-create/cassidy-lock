@@ -143,9 +143,52 @@ public class LockWatchService extends Service {
      *  locked — the Recents-cover target when the user browses Recents
      *  or the launcher while it is locked. */
     private String lastLockedForeground = null;
-    /** v1.3.0: session generation the Recents cover was last raised in
-     *  (the cover is one-shot per generation — see tick()). */
-    private int lastCoverGeneration = -1;
+    /** The package the Recents cover has SETTLED for in its current
+     *  locked episode: the cover was already raised once for it, or
+     *  its gate was dismissed by the user without an unlock (see
+     *  noteGateDismissed). While a target is settled, the cover never
+     *  raises for it again.
+     *
+     *  v1.3.4 — this marker replaces v1.3.0–v1.3.3's
+     *  lastCoverGeneration, which keyed the one-shot to
+     *  Session.generation(). The generation bumps on EVERY screen-off
+     *  (Session.lock() in the screen-off receiver), so the one-shot
+     *  re-armed on every power cycle: back out of a gate to the
+     *  launcher and the cover slammed its black shield (icon + name +
+     *  "Locked") over the Home screen; turn the phone off and on and
+     *  it slammed again on the next unlock — every cycle, until a
+     *  phone restart killed this process and its in-memory state
+     *  (Chris's field reports, Dec 28, 2026 — the morning "phantom
+     *  Muse locked screen" and the back-out report are this one
+     *  state machine). The settled marker is therefore keyed to the
+     *  EPISODE, never to the generation: it clears only when the
+     *  episode truly moves on — a fresh gate dispatch for the target
+     *  (which re-arms the cover; that gate's own dismissal settles it
+     *  again), the target's unlock, or the target leaving effective
+     *  protection. Screen-off/on and other generation bumps never
+     *  touch it. */
+    private String coverSettledTarget = null;
+    /** v1.3.5: the dismissal record — the target whose gate was
+     *  dismissed without an unlock (stamped by onGateDismissed, from
+     *  either LockActivity's report or the foreground-loss settlement
+     *  in tick), and when. ShieldActivity consults it
+     *  (wasGateDismissedSince): a shield raised BEFORE the dismissal
+     *  belongs to a dead episode and retires itself at its next
+     *  self-check instead of sitting over the launcher/Recents.
+     *  Cleared at every fresh gate dispatch, so a dismissal from an
+     *  older episode can never touch a new one. */
+    private String gateDismissedTarget = null;
+    private long gateDismissedAtElapsed = 0;
+    /** v1.3.5: the target whose gate has actually APPEARED for the
+     *  current episode (set by onAuthAppeared). The foreground-loss
+     *  settlement in tick keys on it: a gate the user SAW and then
+     *  left — by any route, including ones that never tear the
+     *  activity down — is a bail-out and settles the episode. A gate
+     *  that never appeared (silently blocked launch) does NOT settle
+     *  this way: its episode keeps the v1.3.0 Recents cover and the
+     *  C04 appearance-deadline accounting, exactly as before.
+     *  Cleared at every fresh gate dispatch. */
+    private String gateAppearedTarget = null;
     /** v1.3.0: profile/context evaluation cache (the Wi-Fi/Bluetooth
      *  queries must not run at poll rate). */
     private Profiles.Evaluation cachedEvaluation = null;
@@ -280,6 +323,7 @@ public class LockWatchService extends Service {
                 AppGate.invalidate(this);
                 lastLaunchTarget = null;
                 lastLockedForeground = null;
+                gateAppearedTarget = null; // v1.3.5: no episode survives a lock-all
                 handler.post(() -> {
                     try {
                         tick();
@@ -386,6 +430,33 @@ public class LockWatchService extends Service {
 
         Profiles.Evaluation eval = evaluation();
 
+        // v1.3.5 — foreground-loss settlement, BEFORE the Recents
+        // cover below: if the gate for the current episode was seen
+        // (gateAppearedTarget) and the foreground is now NEITHER the
+        // target NOR this app's own gate/shield, the episode ended
+        // without an unlock by a route that never tore the gate down
+        // — Chris's recorded escape (Dec 28, 2026): cancel the prompt
+        // with Back, press Home from the gate's retry state; the gate
+        // is stopped, not destroyed. LockActivity's onStop report is
+        // the primary dismissal signal; this is the lifecycle-
+        // independent net for the same event, keyed on what the
+        // watcher itself can see. It funnels into the same settle +
+        // dismissal stamp as the activity's note. A gate that never
+        // appeared does not settle here (its pending appearance slot
+        // is also still outstanding, which independently blocks this):
+        // a silently blocked launch keeps the cover + C04 accounting.
+        // An unlocked target does not settle either — its cover state
+        // is cleared by the cover block's own else-branch.
+        if (lastLockedForeground != null
+                && lastLockedForeground.equals(gateAppearedTarget)
+                && !lastLockedForeground.equals(coverSettledTarget)
+                && pendingAuthTarget == null
+                && !Session.isUnlocked(this, lastLockedForeground)
+                && !currentForeground.equals(lastLockedForeground)
+                && !currentForeground.equals(getPackageName())) {
+            onGateDismissed(lastLockedForeground);
+        }
+
         // v1.3.1 (M02/M03): losing a trusted context ends every session
         // granted while trust was active — no lingering trust after the
         // network/device disconnects or the profile deactivates. (The
@@ -402,12 +473,28 @@ public class LockWatchService extends Service {
         // raises its shield, so the live preview is covered. (The
         // system's static per-task thumbnail is drawn by the OS and is
         // beyond any non-system locker's reach — see the update report.)
-        // The cover is raised ONCE per session generation: without that,
+        // The cover is raised ONCE per locked episode: without that,
         // backing out of the shield to Home (launcher in front again)
         // would re-raise it in a loop and trap the user.
+        // v1.3.4: the one-shot is the episode-keyed coverSettledTarget,
+        // NOT the session generation — the generation bumps on every
+        // screen-off, and keying the shot to it re-armed the cover on
+        // every power cycle, so the black shield reappeared over the
+        // launcher on every unlock until the phone was restarted
+        // (Chris, Dec 28, 2026). A gate the user BAILED OUT of settles
+        // the cover too (noteGateDismissed): backing out to Home is a
+        // deliberate landing, and the cover must never slam over it.
+        // v1.3.5: "bail-out" now includes leaving the gate by HOME —
+        // v1.3.4's device-test expectation that Home from the lock
+        // screen could still raise the cover once is RETIRED by
+        // Chris's field verdict: the gate leaving the foreground
+        // without an unlock settles the episode (LockActivity.onStop
+        // report + the foreground-loss settlement above), wherever the
+        // user lands. The cover's remaining legitimate case is the
+        // episode whose gate never appeared at all (blocked launch).
         if (Prefs.recentsCoverEnabled(this) && Prefs.shieldEnabled(this)
                 && lastLockedForeground != null
-                && Session.generation() != lastCoverGeneration
+                && !lastLockedForeground.equals(coverSettledTarget)
                 && (currentForeground.equals(launcherPackage())
                     || "com.android.systemui".equals(currentForeground))) {
             String target = lastLockedForeground;
@@ -415,10 +502,13 @@ public class LockWatchService extends Service {
                     && eval.effectiveProtected.contains(target)
                     && !Prefs.isExcluded(this, target)
                     && !eval.trusted) {
-                lastCoverGeneration = Session.generation();
+                coverSettledTarget = target;
                 launchShield(target);
             } else {
                 lastLockedForeground = null;
+                if (target.equals(coverSettledTarget)) {
+                    coverSettledTarget = null;
+                }
             }
         }
 
@@ -433,6 +523,16 @@ public class LockWatchService extends Service {
         // protected app that has been in continuous use past the limit
         // locks again and re-authenticates, even mid-session.
         if (Session.isUnlocked(this, currentForeground)) {
+            // v1.3.7 (Chris's field report, Dec 29, 2026): the
+            // foreground app is open under a live unlock session — he
+            // is reading its notifications in the app itself, so any
+            // returned copies of them still sitting in the shade are
+            // redundant and are retired now. Without this, a returned
+            // copy lingered as if unread after he had read the
+            // original in-app (his workaround was swiping the shade
+            // clear by hand). Copies for apps he never opens are not
+            // touched — they stay in the shade (nothing-lost).
+            NotificationGuardService.cancelReturnedCopies(this, currentForeground);
             int inactivity = Prefs.inactivityMinutes(this);
             if (inactivity > 0) {
                 long unlockedAt = Session.unlockedAtElapsed(currentForeground);
@@ -507,6 +607,20 @@ public class LockWatchService extends Service {
         lastLaunchGeneration = gen;
         lastLaunchAt = now;
         lastLockedForeground = currentForeground;
+        // v1.3.4: a fresh gate episode re-arms the Recents cover for
+        // this target (a cover raise settles it again, and so does a
+        // bail-out of this gate — see noteGateDismissed). Without the
+        // re-arm, a cover settled by an earlier episode would stay
+        // settled across a genuinely new gating.
+        coverSettledTarget = null;
+        // v1.3.5: the new episode also starts with a clean dismissal
+        // record and no gate appearance — a dismissal stamped by an
+        // older episode must never retire this episode's shield, and
+        // the foreground-loss settlement must not treat a gate from
+        // an older episode as this one's.
+        gateDismissedTarget = null;
+        gateDismissedAtElapsed = 0;
+        gateAppearedTarget = null;
 
         // v1.3.0 — instant lock shield first (an opaque cover with no
         // auth machinery, up within this same tick), then the lock
@@ -560,6 +674,70 @@ public class LockWatchService extends Service {
         }
     }
 
+    /** v1.3.4: LockActivity reports that its gate was torn down
+     *  WITHOUT an unlock — the user backed out of the prompt (Back
+     *  goes Home by design, never into the locked app), or the screen
+     *  was otherwise dismissed while the target stayed locked. That
+     *  bail-out is a deliberate landing on the launcher, and the
+     *  Recents cover must not slam its black shield over the screen
+     *  the user just chose — nor, as the generation-keyed one-shot
+     *  did in v1.3.0–v1.3.3, over every later phone unlock until a
+     *  restart. The dismissal therefore SETTLES the cover for this
+     *  target's locked episode (see coverSettledTarget): no cover
+     *  raise until the target's next real gate dispatch re-arms it.
+     *  The lock itself is untouched — the target stays locked and is
+     *  gated normally, with a working prompt, on its next open.
+     *  Delivered by the activity itself (same process, main thread);
+     *  dropped when no watcher is running (no cover state exists
+     *  then either).
+     *
+     *  v1.3.5: LockActivity now reports from onStop as well as
+     *  onDestroy — leaving the foreground (Home from the retry
+     *  state, Recents, app switch) stops the gate without tearing
+     *  it down, and v1.3.4's destroy-only note never landed on
+     *  Chris's actual escape route. The report is idempotent; the
+     *  watcher's own foreground-loss settlement in tick() funnels
+     *  into the same onGateDismissed as a second, lifecycle-
+     *  independent signal. */
+    public static void noteGateDismissed(String pkg) {
+        LockWatchService s = activeInstance;
+        if (s != null) {
+            s.onGateDismissed(pkg);
+        }
+    }
+
+    private void onGateDismissed(String pkg) {
+        if (pkg == null) return;
+        if (pkg.equals(lastLockedForeground)) {
+            coverSettledTarget = pkg;
+            // v1.3.5: stamp the dismissal so any shield raised for
+            // this episode before the bail-out can retire itself
+            // (ShieldActivity consults wasGateDismissedSince) — the
+            // settle alone only stops FUTURE raises; a shield already
+            // alive from this episode (e.g. the dispatch shield
+            // sitting behind the gate the user just left) must not
+            // outlive the episode either.
+            gateDismissedTarget = pkg;
+            gateDismissedAtElapsed = SystemClock.elapsedRealtime();
+        }
+    }
+
+    /** v1.3.5: was {@code pkg}'s gate dismissed (bailed out of)
+     *  at or after {@code sinceElapsed}? ShieldActivity asks this
+     *  with its own raise time: a shield raised BEFORE the dismissal
+     *  belongs to the dead episode and finishes itself at its next
+     *  self-check. A shield raised after the dismissal belongs to a
+     *  newer episode — its dispatch cleared the record, and the
+     *  timestamp comparison independently refuses the stale record.
+     *  False when no watcher is running: the shield's other
+     *  legitimate ends and its 15 s failsafe still bound it then. */
+    public static boolean wasGateDismissedSince(String pkg, long sinceElapsed) {
+        LockWatchService s = activeInstance;
+        return s != null && pkg != null && sinceElapsed > 0
+                && pkg.equals(s.gateDismissedTarget)
+                && s.gateDismissedAtElapsed >= sinceElapsed;
+    }
+
     /** v1.3.3 (C04): ShieldActivity's 15 s failsafe reports that the
      *  shield sat in front for the full window and the authentication
      *  Activity never took over. Feeds the SAME failure counter as a
@@ -577,6 +755,13 @@ public class LockWatchService extends Service {
 
     private void onAuthAppeared(String pkg, int generation) {
         if (pkg == null) return;
+        // v1.3.5: remember that a gate was actually SEEN for the
+        // current episode — the foreground-loss settlement in tick()
+        // keys the bail-out settle on this, and only on this (a gate
+        // that never appeared settles nothing).
+        if (pkg.equals(lastLockedForeground) || pkg.equals(pendingAuthTarget)) {
+            gateAppearedTarget = pkg;
+        }
         if (pkg.equals(pendingAuthTarget) && generation == pendingAuthGeneration) {
             pendingAuthTarget = null; // appearance confirmed: success
         }

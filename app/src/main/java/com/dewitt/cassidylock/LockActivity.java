@@ -68,6 +68,14 @@ public class LockActivity extends FragmentActivity {
     private long authRequestId = Session.NO_REQUEST;
     private boolean promptLaunched = false;
     private boolean biometricUsable = false;
+    /** v1.3.4: this instance actually completed an unlock (its own
+     *  Session.unlock call succeeded). The dismissal reporting uses
+     *  it to tell a genuine bail-out — gate left while the target
+     *  stayed locked — apart from the happy path when reporting the
+     *  dismissal to the watcher (LockWatchService.noteGateDismissed).
+     *  v1.3.5: the report is made from onStop as well as onDestroy —
+     *  see reportDismissalIfBailout. */
+    private boolean unlockedHere = false;
     /** This target's lock method (v1.3.0). */
     private int method = Prefs.METHOD_BIOMETRIC;
     /** Two-step progress: false = still on step 1 (biometric),
@@ -111,6 +119,7 @@ public class LockActivity extends FragmentActivity {
         promptLaunched = false;
         stepOneDone = false;
         factorDenied = false;
+        unlockedHere = false;
         applyTarget(intent);
         // If we already have focus (reused instance), prompt right away.
         if (hasWindowFocus()) {
@@ -392,6 +401,7 @@ public class LockActivity extends FragmentActivity {
         if (Profiles.isEffectivelyProtected(this, targetPkg)) {
             boolean unlocked = Session.unlock(this, targetPkg, sessionGeneration, authRequestId);
             if (unlocked) {
+                unlockedHere = true;
                 HistoryLog.record(this, HistoryLog.UNLOCK,
                         targetPkg, how + " · " + Prefs.lockMethodName(method));
             }
@@ -448,12 +458,68 @@ public class LockActivity extends FragmentActivity {
     }
 
     @Override
+    protected void onStop() {
+        // v1.3.5: leaving the foreground is a bail-out too, and it is
+        // the route Chris actually takes (field report, Dec 28, 2026):
+        // cancel the prompt with Back, then press HOME from the retry
+        // state "just to get rid of it". This activity is then STOPPED,
+        // not destroyed — singleInstance + noHistory teardown is not
+        // delivered on that route on his device — so the v1.3.4
+        // onDestroy dismissal note never landed, the watcher never
+        // settled the episode, and its Recents cover slammed the
+        // shield over the Home screen he had deliberately landed on,
+        // where it kept resurfacing until a phone restart. onStop IS
+        // delivered on every foreground loss — Home, Recents, app
+        // switch, screen off — so the dismissal is reported here, at
+        // the moment the gate actually leaves the user. The system
+        // BiometricPrompt does NOT stop its host activity (the prompt
+        // is a system window over it; the host only loses window
+        // focus), so this cannot fire while a prompt is merely up.
+        reportDismissalIfBailout();
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
         // This lock screen is gone: its armed request must not outlive
         // it (a success already consumed it inside Session.unlock, so
         // this is a no-op on the happy path).
         Session.cancelPending(targetPkg);
+        // v1.3.4: a teardown WITHOUT an unlock is a bail-out — the
+        // user backed out of the gate to Home (Back never enters the
+        // locked app), or the screen was dismissed some other way,
+        // while the target stayed locked. Tell the watcher, so its
+        // Recents cover SETTLES for this locked episode instead of
+        // slamming the black shield over the Home screen the user
+        // just landed on. Only the cover is settled; the target stays
+        // locked and its next open shows the normal gate.
+        // v1.3.5: the same report now also fires from onStop (the
+        // foreground-loss route above, which is the one Chris's
+        // escape actually travels); the note is idempotent, so
+        // reporting from both lifecycle points is harmless.
+        reportDismissalIfBailout();
         super.onDestroy();
+    }
+
+    /**
+     * Report a bail-out to the watcher: this gate is leaving (or has
+     * left) the foreground WITHOUT an unlock — the user backed out of
+     * the prompt, pressed Home from the retry state, switched away via
+     * Recents, or the screen was dismissed some other way, while the
+     * target stayed locked. The watcher settles the Recents cover for
+     * the target's locked episode and stamps the dismissal, so no
+     * shield can cover the launcher/Recents for this episode again
+     * and any shield already raised retires itself (see
+     * ShieldActivity). Only the cover is settled; the target stays
+     * locked and its next open shows the normal gate. (If this
+     * instance is going away because the target got unlocked — here
+     * or another way — the checks keep the note from firing at all.)
+     */
+    private void reportDismissalIfBailout() {
+        if (targetPkg != null && !unlockedHere
+                && !Session.isUnlocked(this, targetPkg)) {
+            LockWatchService.noteGateDismissed(targetPkg);
+        }
     }
 
     private void goHome() {

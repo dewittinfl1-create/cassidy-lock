@@ -54,6 +54,23 @@ import androidx.appcompat.app.AppCompatActivity;
  * + protection-health warning instead of looping shield-after-shield
  * forever. The self-check evaluates its legitimate ends first; only a
  * finish caused by the failsafe itself reports.
+ *
+ * v1.3.5 — episode-dismissal retirement: the self-check ALSO finishes
+ * the shield when the watcher records that this shield's gate episode
+ * was dismissed without an unlock (a bail-out) at or after the moment
+ * this shield was raised (LockWatchService.wasGateDismissedSince).
+ * v1.3.4 settled only FUTURE cover raises; a shield already alive
+ * from the episode — the dispatch shield sitting behind the gate, or
+ * a cover shield the user returns to — had no way to learn its
+ * episode was over, and on Chris's phone it stayed the visible face
+ * of a dead episode over Home/Recents until a restart. A dismissal
+ * finish is a legitimate end: it never reports a launch failure.
+ * (The shield's own rendering is unchanged and was never the
+ * defect: its layout always draws the target's icon, name and the
+ * word "Locked" — the pure-black frames in Chris's screen recording
+ * are the FLAG_SECURE blackout Android substitutes for secure
+ * windows in recordings, which is correct security behavior and is
+ * deliberately kept.)
  */
 public class ShieldActivity extends AppCompatActivity {
 
@@ -66,6 +83,11 @@ public class ShieldActivity extends AppCompatActivity {
     private String targetPkg;
     /** Session generation this shield was raised in (v1.3.2, C04). */
     private int raisedGeneration = -1;
+    /** Monotonic time this shield was (last) raised — re-stamped on
+     *  every (re)launch in applyTarget (v1.3.5). Compared against
+     *  the watcher's gate-dismissal stamp: a dismissal recorded at
+     *  or after this moment belongs to THIS shield's episode. */
+    private long raisedAtElapsed = 0;
     /** Monotonic time this shield last came to the foreground. */
     private long resumedSinceElapsed = 0;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -75,6 +97,14 @@ public class ShieldActivity extends AppCompatActivity {
             // Legitimate ends first — the shield's job is done or its
             // world is gone; none of these is a launch failure.
             if (targetPkg == null
+                    // v1.3.5: this shield's gate episode was dismissed
+                    // without an unlock (a bail-out) after this shield
+                    // was raised — the episode is over, and a shield
+                    // must never be the surviving face of a dead
+                    // episode over the launcher or Recents. A
+                    // legitimate end: no launch failure is reported.
+                    || LockWatchService.wasGateDismissedSince(
+                            targetPkg, raisedAtElapsed)
                     || !Prefs.protectionEnabled(ShieldActivity.this)
                     || Prefs.isPaused(ShieldActivity.this)
                     // v1.3.2 (C04): the request this shield covers has
@@ -130,6 +160,7 @@ public class ShieldActivity extends AppCompatActivity {
     private void applyTarget(Intent intent) {
         targetPkg = intent.getStringExtra(EXTRA_PACKAGE);
         raisedGeneration = Session.generation();
+        raisedAtElapsed = SystemClock.elapsedRealtime(); // v1.3.5
         if (targetPkg == null) {
             finish();
             return;

@@ -119,6 +119,10 @@ public class SettingsActivity extends AppCompatActivity {
         hideNotifSwitch.setChecked(Prefs.hideNotifications(this));
         hideNotifSwitch.setOnCheckedChangeListener((bv, checked) -> {
             Prefs.setHideNotifications(this, checked);
+            // v1.3.6: keep any private placeholders in line with the
+            // parent toggle — off removes them from the shade, on
+            // raises them for anything already held.
+            NotificationGuardService.syncAllPlaceholders(this);
             // v1.3.2 (C02 / NOTIF-01): turning the feature OFF must not
             // strand notifications it is still holding — point the
             // owner at the authenticated release/manage path in
@@ -139,6 +143,16 @@ public class SettingsActivity extends AppCompatActivity {
                 Toast.makeText(this, "Couldn't open notification access settings.",
                         Toast.LENGTH_LONG).show();
             }
+        });
+
+        SwitchMaterial placeholderSwitch = findViewById(R.id.switchShowPlaceholder);
+        placeholderSwitch.setChecked(Prefs.showNotificationPlaceholder(this));
+        placeholderSwitch.setOnCheckedChangeListener((bv, checked) -> {
+            Prefs.setShowNotificationPlaceholder(this, checked);
+            // v1.3.6: apply the choice to the shade right away — off
+            // removes any placeholders currently up; on raises them for
+            // anything already held.
+            NotificationGuardService.syncAllPlaceholders(this);
         });
 
         SwitchMaterial newAppsSwitch = findViewById(R.id.switchNewApps);
