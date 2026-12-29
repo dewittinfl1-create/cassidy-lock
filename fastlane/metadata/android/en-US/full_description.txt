@@ -1,0 +1,12 @@
+Cassidy Lock guards the apps you choose with your fingerprint or face — plus an app-password fallback — so handing someone your unlocked phone doesn't hand them your whole life.
+
+What it does:
+• Pick any installed apps to protect; when one comes to the foreground, a lock screen covers it until you authenticate.
+• Biometric unlock (fingerprint / face via the system BiometricPrompt) with a salted, hashed in-app password as fallback, and a recovery code for lockouts.
+• Intruder selfies: a front-camera snapshot at a failed unlock attempt, stored on-device only.
+• Unlock history, lock profiles (different app sets for different places, matched on-device by Wi-Fi name or connected Bluetooth device), and a notification guard that holds locked apps' notifications back.
+• Optional instant detection via an accessibility service that reads window-state events only — it cannot retrieve screen content — and an empty-policy device-admin entry that only deters casual uninstall.
+
+Privacy: no INTERNET permission. Fully offline — no accounts, no analytics, no ads, nothing leaves the phone. Place matching happens on-device; Wi-Fi names and Bluetooth device names are never used to derive or store a location.
+
+Requires Android 8 (API 26) or newer. Built by DeWitt Digital & Creative Services.

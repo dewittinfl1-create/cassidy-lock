@@ -1,0 +1,1 @@
+v1.3.3: stability and correctness fixes from the v1.3 review rounds (watcher restart after in-place updates, lock-screen routing, session handling). Same permission set as v1.3.0, still no INTERNET permission — fully offline.
